@@ -64,6 +64,27 @@ attempts — with a per-job repair budget and per-attempt diff accounting so a
 runaway agent can't inflate cost or blast radius — wait until real repos show a
 class of failures a second guided pass reliably fixes.
 
+## Baseline-aware checks (fail only on regressions)
+
+The check-runner treats the target repo's `lint`/`test`/`build` scripts as
+pass/fail in absolute terms, so a repo whose suite is **already red** can never
+produce a PR: a correct one-line patch runs the suite, inherits the pre-existing
+failures, burns the repair attempt trying to fix unrelated tests, and ends
+`patch.failed`. Real repos are frequently red — this was the first thing a real
+codebase surfaced when Patchback was pointed at one.
+
+The fix is a baseline: run the checks on the base commit before the agent
+starts, record which checks/tests already fail, and fail the job only if the
+agent's change made things **worse** (a newly failing test, or a previously
+passing one broken). Report the pre-existing failures on the PR as context
+rather than treating them as the patch's fault. Design questions: caching the
+baseline per base-SHA so it isn't re-run per job; flaky tests that differ
+between the two runs; and whether "worse" is per-test (needs machine-readable
+reporter output, which varies by runner) or coarse pass/fail per script.
+
+Until this exists, the workaround is documented in the CLI: point `baseBranch`
+at a branch whose checks are green.
+
 ## Thread-aggregate job state
 
 Job state today is per-item. A feedback thread with several related items has no
