@@ -35,7 +35,10 @@ already publishes to the GitHub Deployments API, so the feedback submitter gets 
 "Preview this change" link. Patchback never creates or mutates a deployment — it
 only reads `environment_url` off the latest **non-production** deployment status.
 Without this permission, previews simply never appear (graceful absence); every
-other feature works unchanged.
+other feature works unchanged. Providers that do not publish a per-PR
+`environment_url` need glue in your own repo — see
+[docs/recipes/railway-previews.md](../../docs/recipes/railway-previews.md) for
+the Railway case.
 
 ## Usage
 

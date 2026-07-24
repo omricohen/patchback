@@ -127,7 +127,9 @@ non-technical account of what their feedback became — not a diff:
   preview environments. The link appears once your deploy finishes (seconds to
   minutes after the PR opens). This needs the token's optional
   **`Deployments: read`** permission; without it, everything else works and the
-  link simply never appears.
+  link simply never appears. On **Railway**, whose deployment status points at
+  the project page rather than a service URL, add the provider glue in
+  [docs/recipes/railway-previews.md](docs/recipes/railway-previews.md).
 
 Both are shown only to the same audience that already sees the job's status for
 that item (the submitter's read token, or an owner/insider key). Preview links
