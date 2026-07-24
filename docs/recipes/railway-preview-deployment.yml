@@ -1,0 +1,226 @@
+# Railway preview URL -> GitHub Deployment (Patchback recipe).
+#
+# WHAT THIS IS: provider glue you add to YOUR repo, not a Patchback feature.
+# Railway creates ONE GitHub deployment per PR environment, which may span
+# several services with different URLs, so its deployment status points at the
+# Railway project page rather than at a service URL. Patchback surfaces
+# `environment_url` off the newest successful NON-production deployment status,
+# so with Railway alone there is nothing useful to surface.
+#
+# This workflow resolves the PR environment's public service domain from the
+# Railway GraphQL API and publishes it as a GitHub Deployment + Deployment
+# Status carrying that URL. Patchback then relays it as the widget's
+# "Preview this change" link. See docs/recipes/railway-previews.md.
+#
+# COPY THIS FILE to .github/workflows/railway-preview.yml in YOUR repo and
+# replace every <placeholder> below.
+#
+# FAIL-SAFE BY DESIGN: if the domain is not resolvable yet (or anything else
+# goes wrong) this workflow exits SUCCESSFULLY without writing a deployment
+# status. A missing preview link is fine; a wrong one is not.
+name: Railway preview URL
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+# Least privilege: setting permissions at the workflow level drops every other
+# scope to "none". Writing the deployment + its status is all this needs; the
+# repo is never checked out.
+permissions:
+  deployments: write
+
+concurrency:
+  group: railway-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  publish-preview-url:
+    # Forked PRs get no secrets, so RAILWAY_TOKEN would be empty. Skip rather
+    # than fail. (Patchback's own patch PRs come from branches in your repo.)
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Resolve Railway domain and publish deployment
+        uses: actions/github-script@v7
+        env:
+          # Repo secret. Account or workspace token (`Authorization: Bearer`).
+          # For a PROJECT token, see the note in the doc: it uses a different
+          # header and cannot list other environments.
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          # Repo variables (Settings -> Secrets and variables -> Actions -> Variables).
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          # Set exactly ONE of these. The service whose URL a reviewer should
+          # open (your frontend / the user-facing one).
+          RAILWAY_SERVICE_ID: ${{ vars.RAILWAY_SERVICE_ID }}
+          RAILWAY_SERVICE_NAME: ${{ vars.RAILWAY_SERVICE_NAME }}
+          # Any non-production name works; Patchback ignores "production".
+          PREVIEW_ENVIRONMENT_NAME: preview
+          # ~10 tries x 15s = up to 2.5 minutes of waiting for the domain.
+          # Railway's API is rate limited per hour; keep this modest.
+          MAX_ATTEMPTS: '10'
+          RETRY_DELAY_SECONDS: '15'
+        with:
+          script: |
+            const token = process.env.RAILWAY_TOKEN;
+            const projectId = process.env.RAILWAY_PROJECT_ID;
+            const serviceIdInput = process.env.RAILWAY_SERVICE_ID;
+            const serviceNameInput = process.env.RAILWAY_SERVICE_NAME;
+            // Belt and braces: Actions masks secrets in logs already, and this
+            // script never prints the token, but make redaction explicit.
+            if (token) core.setSecret(token);
+
+            // ---- Fail safe: never fail the PR, never publish a guessed URL.
+            const giveUp = (why) => {
+              core.notice(`Railway preview URL not published: ${why}`);
+              return null;
+            };
+
+            if (!token) return giveUp('RAILWAY_TOKEN secret is not set');
+            if (!projectId) return giveUp('RAILWAY_PROJECT_ID variable is not set');
+            if (!serviceIdInput && !serviceNameInput) {
+              return giveUp('set RAILWAY_SERVICE_ID or RAILWAY_SERVICE_NAME');
+            }
+
+            const ENDPOINT = 'https://backboard.railway.com/graphql/v2';
+            const prNumber = context.payload.pull_request.number;
+            const headSha = context.payload.pull_request.head.sha;
+            const headRef = context.payload.pull_request.head.ref;
+
+            async function railway(query, variables) {
+              const res = await fetch(ENDPOINT, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ query, variables }),
+              });
+              if (!res.ok) {
+                // Status only. Never echo headers or the request body.
+                throw new Error(`Railway API HTTP ${res.status}`);
+              }
+              const body = await res.json();
+              if (body.errors?.length) {
+                throw new Error(`Railway API error: ${body.errors[0].message}`);
+              }
+              return body.data;
+            }
+
+            async function resolveServiceId() {
+              if (serviceIdInput) return serviceIdInput;
+              const data = await railway(
+                `query ($id: String!) {
+                   project(id: $id) { services { edges { node { id name } } } }
+                 }`,
+                { id: projectId },
+              );
+              const match = (data.project?.services?.edges ?? []).find(
+                (e) => e.node?.name === serviceNameInput,
+              );
+              return match?.node?.id;
+            }
+
+            // Match the PR environment by PR NUMBER (Railway records it on the
+            // ephemeral environment); fall back to the head branch name.
+            async function resolveEnvironmentId() {
+              const data = await railway(
+                `query ($projectId: String!) {
+                   environments(projectId: $projectId, isEphemeral: true) {
+                     edges { node { id name meta { prNumber branch } } }
+                   }
+                 }`,
+                { projectId },
+              );
+              const nodes = (data.environments?.edges ?? []).map((e) => e.node);
+              return (
+                nodes.find((n) => n?.meta?.prNumber === prNumber)?.id ??
+                nodes.find((n) => n?.meta?.branch === headRef)?.id
+              );
+            }
+
+            // Railway-provided domains and custom domains are both bare
+            // hostnames. Accept only a plain hostname so a surprising API
+            // value can never become a bogus link.
+            const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+            async function resolveDomain(environmentId, serviceId) {
+              const data = await railway(
+                `query ($projectId: String!, $environmentId: String!, $serviceId: String!) {
+                   domains(
+                     projectId: $projectId
+                     environmentId: $environmentId
+                     serviceId: $serviceId
+                   ) {
+                     customDomains { domain }
+                     serviceDomains { domain }
+                   }
+                 }`,
+                { projectId, environmentId, serviceId },
+              );
+              const candidates = [
+                ...(data.domains?.customDomains ?? []),
+                ...(data.domains?.serviceDomains ?? []),
+              ].map((d) => d?.domain);
+              return candidates.find((d) => typeof d === 'string' && HOSTNAME.test(d));
+            }
+
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            const attempts = Number(process.env.MAX_ATTEMPTS) || 10;
+            const delayMs = (Number(process.env.RETRY_DELAY_SECONDS) || 15) * 1000;
+
+            let domain;
+            let lastReason = 'domain not ready';
+            for (let attempt = 1; attempt <= attempts; attempt += 1) {
+              try {
+                const serviceId = await resolveServiceId();
+                if (!serviceId) {
+                  lastReason = 'service not found in the Railway project';
+                } else {
+                  const environmentId = await resolveEnvironmentId();
+                  if (!environmentId) {
+                    lastReason = `no Railway PR environment for PR #${prNumber} yet`;
+                  } else {
+                    domain = await resolveDomain(environmentId, serviceId);
+                    if (domain) break;
+                    lastReason = 'the PR environment has no public domain yet';
+                  }
+                }
+              } catch (error) {
+                lastReason = error instanceof Error ? error.message : 'Railway API call failed';
+              }
+              core.info(`Attempt ${attempt}/${attempts}: ${lastReason}`);
+              if (attempt < attempts) await sleep(delayMs);
+            }
+
+            // No domain => no deployment, no status, green run.
+            if (!domain) return giveUp(lastReason);
+
+            const environmentUrl = `https://${domain}`;
+            const deployment = await github.rest.repos.createDeployment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: headSha,
+              environment: process.env.PREVIEW_ENVIRONMENT_NAME || 'preview',
+              description: `Railway PR environment for #${prNumber}`,
+              // auto_merge DEFAULTS TO TRUE on this endpoint and would merge the
+              // base branch into the PR branch. Patchback's rule is that nothing
+              // merges without a human, so pin it off.
+              auto_merge: false,
+              required_contexts: [],
+              transient_environment: true,
+              production_environment: false,
+            });
+            if (deployment.status !== 201) {
+              return giveUp(`GitHub did not create a deployment (HTTP ${deployment.status})`);
+            }
+
+            await github.rest.repos.createDeploymentStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              deployment_id: deployment.data.id,
+              state: 'success',
+              environment_url: environmentUrl,
+              description: 'Railway PR environment',
+            });
+            core.info(`Published preview deployment: ${environmentUrl}`);
