@@ -143,6 +143,9 @@ importers:
       '@patchback/github':
         specifier: workspace:*
         version: link:../github
+      '@patchback/ingest':
+        specifier: workspace:*
+        version: link:../ingest
       '@patchback/triage':
         specifier: workspace:*
         version: link:../triage
@@ -201,6 +204,12 @@ importers:
         version: link:../sdk
 
   packages/github:
+    dependencies:
+      '@patchback/types':
+        specifier: workspace:*
+        version: link:../types
+
+  packages/ingest:
     dependencies:
       '@patchback/types':
         specifier: workspace:*
