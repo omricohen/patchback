@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { readRepoConventions } from './repo-reader.js';
+import { detectPackageManager, readRepoConventions } from './repo-reader.js';
 
 let repoDir: string;
 
@@ -113,5 +113,41 @@ describe('readRepoConventions', () => {
     );
     const conventions = await readRepoConventions(repoDir);
     expect(conventions.scripts).toEqual({ lint: 'eslint .' });
+  });
+});
+
+describe('detectPackageManager', () => {
+  it('is lockfile-first and reports which lockfile decided it', async () => {
+    await writeFile(
+      path.join(repoDir, 'package.json'),
+      JSON.stringify({ packageManager: 'yarn@4.0.0' }),
+    );
+    await writeFile(path.join(repoDir, 'pnpm-lock.yaml'), '');
+    const detection = await detectPackageManager(repoDir);
+    expect(detection.packageManager).toBe('pnpm');
+    expect(detection.lockfile).toBe('pnpm-lock.yaml');
+    expect(detection.packageManagerField).toBe('yarn@4.0.0');
+    expect(detection.hasPackageJson).toBe(true);
+  });
+
+  it('falls back to the packageManager field, then npm', async () => {
+    await writeFile(
+      path.join(repoDir, 'package.json'),
+      JSON.stringify({ packageManager: 'yarn@1.22.19' }),
+    );
+    const withField = await detectPackageManager(repoDir);
+    expect(withField.packageManager).toBe('yarn');
+    expect(withField.lockfile).toBeUndefined();
+
+    await writeFile(path.join(repoDir, 'package.json'), JSON.stringify({}));
+    const bare = await detectPackageManager(repoDir);
+    expect(bare.packageManager).toBe('npm');
+    expect(bare.packageManagerField).toBeUndefined();
+  });
+
+  it('reports a repo with no package.json', async () => {
+    const detection = await detectPackageManager(repoDir);
+    expect(detection.hasPackageJson).toBe(false);
+    expect(detection.packageManager).toBe('npm');
   });
 });
