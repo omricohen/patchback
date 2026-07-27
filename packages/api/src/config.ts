@@ -67,6 +67,15 @@ export interface ApiConfig {
    */
   repair?: { enabled?: boolean };
   /**
+   * Dependency install in the scratch clone before the target repo's checks
+   * run, for the default pipeline. ON by default — a fresh clone has no
+   * `node_modules`, so the repo's own `lint`/`test` scripts cannot start
+   * without it. Set `{ enabled: false }` when the runner pre-provisions
+   * dependencies, or raise `timeoutMs` (default 5 min) for a slow install.
+   * Ignored when `pipeline` is supplied directly.
+   */
+  install?: { enabled?: boolean; timeoutMs?: number };
+  /**
    * GitHub webhook HMAC secret. The /webhooks/github route is registered
    * ONLY when this is set — there is no "verification disabled" mode.
    */
@@ -187,6 +196,12 @@ export function validateConfig(config: ApiConfig): void {
       'webhookSecret must be at least 16 characters when set',
     );
   }
+  if (
+    config.install?.timeoutMs !== undefined &&
+    !(config.install.timeoutMs > 0)
+  ) {
+    throw new ConfigError('install.timeoutMs must be a positive number');
+  }
   if (config.cors !== undefined) {
     if (config.cors.allowedOrigins.length === 0) {
       throw new ConfigError(
@@ -296,5 +311,6 @@ export function resolvePipeline(config: ApiConfig): PatchPipeline {
       : {}),
     ...(config.log !== undefined ? { log: config.log } : {}),
     ...(config.repair !== undefined ? { repair: config.repair } : {}),
+    ...(config.install !== undefined ? { install: config.install } : {}),
   });
 }

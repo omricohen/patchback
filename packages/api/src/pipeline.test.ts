@@ -1,8 +1,24 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest';
 
 import type {
   AgentAdapter,
@@ -546,5 +562,263 @@ describe('createDefaultPatchPipeline — bounded repair', () => {
     }
     expect(repairSeen).toEqual([undefined]); // exactly one execute, no repair
     expect(github.callLog).toEqual([]); // nothing reached GitHub
+  });
+});
+
+/**
+ * Dependency install before the checks. A fresh clone has no `node_modules`,
+ * so a real repo's own scripts cannot run at all — this fixture stands in for
+ * that: its `postinstall` writes a (gitignored) marker and its `test` script
+ * fails loudly when the marker is absent, exactly as `next`/`vitest` would fail
+ * with "command not found".
+ */
+describe('createDefaultPatchPipeline — dependency install', () => {
+  let installRepo: string;
+  let installLog: string;
+  const savedEnv = { ...process.env };
+
+  beforeAll(async () => {
+    installRepo = path.join(baseDir, 'install-source');
+    await mkdir(path.join(installRepo, 'scripts'), { recursive: true });
+    await writeFile(
+      path.join(installRepo, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'install-fixture',
+          version: '1.0.0',
+          private: true,
+          // No dependencies at all: `npm ci` is fast and needs no network.
+          scripts: {
+            postinstall: 'node scripts/postinstall.mjs',
+            test: 'node scripts/check.mjs',
+          },
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    await writeFile(
+      path.join(installRepo, 'package-lock.json'),
+      JSON.stringify({ name: 'install-fixture', lockfileVersion: 3 }) + '\n',
+    );
+    await writeFile(
+      path.join(installRepo, 'scripts', 'postinstall.mjs'),
+      [
+        "import { appendFileSync, writeFileSync } from 'node:fs';",
+        "writeFileSync('installed.txt', 'yes\\n');",
+        'const log = process.env.PATCHBACK_TEST_INSTALL_LOG;',
+        "if (log) appendFileSync(log, 'install\\n');",
+        '',
+      ].join('\n'),
+    );
+    await writeFile(
+      path.join(installRepo, 'scripts', 'check.mjs'),
+      [
+        "import { existsSync, readFileSync } from 'node:fs';",
+        "if (!existsSync('installed.txt')) {",
+        "  console.error('sh: fixture-checker: command not found');",
+        '  process.exit(127);',
+        '}',
+        "if (!readFileSync('greeting.txt', 'utf8').includes('world')) {",
+        "  console.error('greeting.txt is missing the word world');",
+        '  process.exit(1);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // The install marker is a build artifact, never part of the diff.
+    await writeFile(path.join(installRepo, '.gitignore'), 'installed.txt\n');
+    await writeFile(path.join(installRepo, 'greeting.txt'), 'Hello wrold\n');
+    await runGit(installRepo, ['init', '--quiet', '--initial-branch=main']);
+    await runGit(installRepo, ['config', 'user.email', 't@t.invalid']);
+    await runGit(installRepo, ['config', 'user.name', 'T']);
+    await runGit(installRepo, ['add', '.']);
+    await runGit(installRepo, ['commit', '--quiet', '-m', 'init']);
+  });
+
+  beforeEach(async () => {
+    installLog = path.join(
+      baseDir,
+      `install-log-${Math.random().toString(36).slice(2, 8)}.txt`,
+    );
+    await writeFile(installLog, '');
+    process.env.PATCHBACK_TEST_INSTALL_LOG = installLog;
+  });
+
+  afterEach(() => {
+    process.env = { ...savedEnv };
+  });
+
+  async function installCount(): Promise<number> {
+    const raw = await readFile(installLog, 'utf8');
+    return raw.split('\n').filter((line) => line !== '').length;
+  }
+
+  /** Fixes the typo on the first execute (checks then pass). */
+  function fixingAdapter(): ReturnType<typeof makeAdapter> {
+    const base = makeAdapter(async (ctx) => {
+      await writeFile(path.join(ctx.workDir, 'greeting.txt'), 'Hello world\n');
+      const changed = await diffNumstat(ctx.workDir);
+      return {
+        success: true,
+        changedFiles: changed,
+        totalChangedLines: totalChangedLines(changed),
+      };
+    });
+    base.prepare = async (ctx): Promise<void> => {
+      ctx.conventions = await readRepoConventions(ctx.workDir);
+    };
+    return base;
+  }
+
+  it('installs dependencies before the checks, so the checks can pass → PR opens', async () => {
+    const github = createFakeGitHubClient();
+    const logged: string[] = [];
+    const pipeline = createDefaultPatchPipeline({
+      adapter: fixingAdapter(),
+      githubClient: github,
+      repoSource: installRepo,
+      baseBranch: 'main',
+      scratchBaseDir: path.join(baseDir, 'scratch-install-ok'),
+      log: (message) => logged.push(message),
+    });
+    const result = await pipeline.run(makeBrief(), makeJob());
+
+    expect(result.ok).toBe(true);
+    expect(await installCount()).toBe(1);
+    expect(logged.join('\n')).toContain('npm ci');
+    // The install artifact is gitignored, so it never reaches the commit.
+    expect(github.commits[0]?.files).toEqual([
+      { path: 'greeting.txt', content: 'Hello world\n' },
+    ]);
+  }, 120_000);
+
+  it('installs exactly once per job — the repair re-check reuses it', async () => {
+    const github = createFakeGitHubClient();
+    // Breaks the greeting first, fixes it only when handed a repair context.
+    const adapter = makeAdapter(async (ctx) => {
+      await writeFile(
+        path.join(ctx.workDir, 'greeting.txt'),
+        ctx.repair === undefined ? 'Hello wrld\n' : 'Hello world\n',
+      );
+      const changed = await diffNumstat(ctx.workDir);
+      return {
+        success: true,
+        changedFiles: changed,
+        totalChangedLines: totalChangedLines(changed),
+      };
+    });
+    adapter.prepare = async (ctx): Promise<void> => {
+      ctx.conventions = await readRepoConventions(ctx.workDir);
+    };
+    const pipeline = createDefaultPatchPipeline({
+      adapter,
+      githubClient: github,
+      repoSource: installRepo,
+      baseBranch: 'main',
+      scratchBaseDir: path.join(baseDir, 'scratch-install-once'),
+      log: () => {},
+    });
+    const result = await pipeline.run(makeBrief(), makeJob());
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.repairAttempts).toBe(1);
+    // Two check runs (before and after the repair), ONE install.
+    expect(await installCount()).toBe(1);
+  }, 120_000);
+
+  it('install: { enabled: false } opts out — the checks then fail as before', async () => {
+    const github = createFakeGitHubClient();
+    const pipeline = createDefaultPatchPipeline({
+      adapter: fixingAdapter(),
+      githubClient: github,
+      repoSource: installRepo,
+      baseBranch: 'main',
+      scratchBaseDir: path.join(baseDir, 'scratch-install-off'),
+      install: { enabled: false },
+      repair: { enabled: false },
+      log: () => {},
+    });
+    const result = await pipeline.run(makeBrief(), makeJob());
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain('target repo checks failed');
+    expect(await installCount()).toBe(0);
+    expect(github.callLog).toEqual([]);
+  }, 120_000);
+
+  it('an install failure fails the job as an INSTALL failure, not a check failure', async () => {
+    const github = createFakeGitHubClient();
+    // A fake `npm` first on PATH that exits non-zero, like a registry error.
+    const binDir = path.join(baseDir, 'fake-bin');
+    await mkdir(binDir, { recursive: true });
+    const shim = path.join(binDir, 'npm');
+    await writeFile(
+      shim,
+      '#!/bin/sh\necho "npm ERR! code ENOTFOUND" >&2\n' +
+        'echo "npm ERR! network request to https://registry.invalid failed" >&2\n' +
+        'exit 1\n',
+    );
+    await chmod(shim, 0o755);
+    process.env.PATH = `${binDir}${path.delimiter}${savedEnv.PATH ?? ''}`;
+
+    const pipeline = createDefaultPatchPipeline({
+      adapter: fixingAdapter(),
+      githubClient: github,
+      repoSource: installRepo,
+      baseBranch: 'main',
+      scratchBaseDir: path.join(baseDir, 'scratch-install-fail'),
+      log: () => {},
+    });
+    const result = await pipeline.run(makeBrief(), makeJob());
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('dependency install failed (npm ci)');
+      expect(result.error).toContain("the repo's checks could not run");
+      expect(result.error).toContain('npm ERR! code ENOTFOUND');
+      // Never mistaken for a verdict on the agent's change.
+      expect(result.error).not.toContain('target repo checks failed');
+      expect(result.repairAttempts).toBe(0);
+    }
+    expect(github.callLog).toEqual([]);
+    // The scratch dir is still cleaned up on the install-failure path.
+    expect(await readdir(path.join(baseDir, 'scratch-install-fail'))).toEqual(
+      [],
+    );
+  }, 120_000);
+
+  it('pins the no-package.json path: no install is attempted at all', async () => {
+    const github = createFakeGitHubClient();
+    const logged: string[] = [];
+    const adapter = makeAdapter(async (ctx) => {
+      await writeFile(
+        path.join(ctx.workDir, 'greeting.txt'),
+        'Hello world\n',
+        'utf8',
+      );
+      return {
+        success: true,
+        changedFiles: [
+          { path: 'greeting.txt', additions: 1, deletions: 1, binary: false },
+        ],
+        totalChangedLines: 2,
+      };
+    });
+    const pipeline = createDefaultPatchPipeline({
+      adapter,
+      githubClient: github,
+      // sourceRepo has no package.json and therefore no checks.
+      repoSource: sourceRepo,
+      baseBranch: 'main',
+      scratchBaseDir: path.join(baseDir, 'scratch-install-none'),
+      log: (message) => logged.push(message),
+    });
+    const result = await pipeline.run(makeBrief(), makeJob());
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.repairAttempts).toBe(0);
+    expect(await installCount()).toBe(0);
+    expect(logged.join('\n')).not.toContain('Installing dependencies');
   });
 });

@@ -1,72 +1,77 @@
 # STATE — where we left off
 
-_Last updated: 2026-07-20 (v0.2 Phase 7 — release hardening)_
+_Last updated: 2026-07-27 (post-v0.2 bug fix — install dependencies before checks)_
 
 ## Current phase
 
-**v0.2 Phase 7 — repositioning + hardening: DONE (offline gate green)** on
-branch `v2-7-hardening` (branched from up-to-date `main`; NOT merged, NOT pushed
-— Omri's call). This is the final v0.2 phase: with it, v0.2 is a complete,
-publish-prepped feature set.
+**Post-v0.2 hardening from real-repo contact.** v0.2 (Phases 1–7) is feature
+complete; this session fixed a blocker found while demoing against a real
+Next.js repo, on branch `fix-install-deps-before-checks` (branched from
+up-to-date `main`; NOT merged, NOT pushed — Omri's call).
 
-v0.2 shipped, across Phases 1–7 (all on unmerged `v2-*` branches):
+## What's done (this session)
 
-1. `v2-1-provenance` — `@patchback/provenance` (build-time `data-pb-source`).
-2. `v2-2-repair-loop` — bounded one-attempt repair in `agent-core`.
-3. `v2-3-triage-retrieval` — repo-aware triage stage 2 (local-probe only).
-4. `v2-4-action-mode` — GitHub Action mode (`action/`, `patchback ci`, HMAC markers).
-5. `v2-5-token-exchange` — per-user `pbt_` token exchange.
-6. `v2-6-outcome-view` — `Job.userSummary` + `Job.previewUrl` + preview surfacing.
-7. `v2-7-hardening` — version bump, dry-run audit, sweeps, doc repositioning (this branch).
+**The bug:** the pipeline cloned the target repo into a scratch dir and ran the
+repo's OWN `lint`/`test` scripts, but nothing ever installed dependencies. With
+no `node_modules`, real repos failed with `sh: next: command not found` /
+`sh: vitest: command not found`, the one repair attempt failed identically, and
+the job ended `patch.failed` with no PR — i.e. Patchback could not produce a PR
+for essentially any real-world JS/TS repo. The fixtures hid it: their check
+scripts are dependency-free `node -e` one-liners, and the main scratch fixture
+has no `package.json` at all (so checks are skipped).
 
-## What's done (Phase 7)
+**The fix:**
 
-- **Version bump.** All 11 public packages → `0.2.0` (the ten `@patchback/*`
-  incl. the new `@patchback/provenance`, plus `patchback`). Root/apps/examples
-  stay `private`. `workspace:*` deps resolve to `0.2.0` (verified by unpacking
-  `@patchback/sdk` → `@patchback/types: 0.2.0`).
-- **Publish dry-run green 11/11.** `pnpm -r publish --dry-run --no-git-checks`
-  succeeds for every public package. Each tarball audited: only `dist/`,
-  `README.md`, `LICENSE` (pnpm injects the root MIT license), and `package.json`
-  — no tests/fixtures/src/`.env`. `@patchback/provenance` metadata confirmed
-  (MIT, repo/homepage/bugs → github.com/omricohen/patchback, keywords, files
-  whitelist `[dist, README.md]`, `engines.node >=20`, `publishConfig.access
-public`, README present).
-- **Sweeps clean.** `gitleaks git` (109 commits + committed tree): no leaks.
-  Two synthetic HMAC signing-secret fixtures were allowlisted in `.gitleaks.toml`
-  (`<prefix>-signing-secret-0123456789…`). `gitleaks dir`'s 8 raw hits are all
-  untracked/gitignored (`.env`, `examples/nextjs-demo/.next/` artifacts) — 0 in
-  tracked source. Forbidden-content sweep (Mission Control / client identifiers /
-  internal hostnames / real `/Users/` home paths) clean on tree + history. `git
-log --all --diff-filter=A -- .env` empty (never committed).
-- **Docs repositioned.** README now leads with a "Two ways to run it" overview
-  and promotes GitHub Action mode to a first-class `##` section co-equal with
-  the local quickstart; outcome view / tokens / provenance framed as
-  cross-mode enhancements; pre-alpha status line kept. ROADMAP gained a "Shipped
-  in v0.2" section and refined NEXT items (signing-key rotation/keyId,
-  multi-attempt repair, thread-aggregate state). Extraction checklist got a v0.2
-  addendum with sweep evidence. DECISIONS + OPEN_ISSUES updated (prettier-drift
-  and dry-run issues resolved).
+- `packages/agent-core/src/install-deps.ts` (new) — `installDependencies()`
+  plus the pure `planInstall()` command selector: `npm ci` / `npm install`,
+  `pnpm install --frozen-lockfile` / `pnpm install`,
+  `yarn install --immutable` (berry) or `--frozen-lockfile` (classic) /
+  `yarn install`, `bun install`. Reproducible form when the manager's lockfile
+  is present, plain install when it is not.
+- Detection is REUSED, not duplicated: the repo-reader's lockfile-first logic is
+  now the exported `detectPackageManager()`, called by both
+  `readRepoConventions()` and the installer.
+- Skips (no process spawned) when: no `package.json`, no detected checks, or
+  `install.enabled === false`.
+- `packages/api/src/pipeline.ts` — installs ONCE per job, lazily on the first
+  check run, latched so the post-repair re-check reuses it.
+- Install failure ≠ check failure: `DependencyInstallError` fails the job with
+  `dependency install failed (npm ci) — the repo's checks could not run: …`
+  plus the output tail; `explainPatchFailure` (CLI) matches it first and gives
+  install-specific advice.
+- Config: `install: { enabled, timeoutMs }` on `DefaultPipelineOptions` and
+  `ApiConfig`, default ENABLED with a 5-minute timeout (reusing `runProcess`'s
+  process-group-kill timeout). `install.timeoutMs <= 0` is a startup
+  `ConfigError`.
+
+**Tests (fast, hermetic, no network):** command-selection matrix per manager ×
+lockfile; every skip condition; detection reuse and yarn-berry detection via a
+fake package-manager shim on PATH
+(`packages/agent-core/test/fixtures/fake-pm.mjs`); a real offline `npm ci` on a
+dependency-free fixture; pipeline integration on a fixture repo whose `test`
+script FAILS unless the install's `postinstall` marker exists (so
+install-before-checks is proven by the check itself); install-once across a
+repair; the `enabled: false` opt-out; an install failure surfacing as an install
+failure with the scratch dir still cleaned up; and a pinning test that a repo
+with no `package.json` attempts no install at all.
 
 ## Gate status
 
 `pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm format:check` —
-all green on `v2-7-hardening`. (The `fake-claude.mjs` prettier drift is gone;
-the whole tree is Prettier-clean.)
+all green on `fix-install-deps-before-checks` (exit codes verified individually).
 
 ## Next concrete steps
 
-- **Omri's call:** merge the `v2-*` branch stack to `main` (Phases 1–7) in
-  order, or squash-merge the v0.2 work as a unit.
+- **Omri's call:** review + merge `fix-install-deps-before-checks`, and the
+  outstanding `v2-*` phase branch stack, into `main`.
+- Re-run the dev-mode rehearsal against a real repo now that dependencies get
+  installed — this is the fix's real acceptance test.
+- Related, still open: **baseline-aware checks** (a repo that is already red on
+  its base branch still can never produce a PR — see `.claude/OPEN_ISSUES.md`),
+  and install latency / no warm package store (new entry, same file).
 - **Launch gate (needs Omri — real credentials / npm login / a second human):**
   the human-only list in `docs/extraction-checklist.md` "Remaining — requires
-  Omri" — real `pnpm -r publish` (dry-run green), `npx patchback dev` from a
-  clean machine, stranger's-repo gauntlet, timed cold quickstart, demo GIF,
-  final private-term-list pass, GitHub repo settings, then flip public.
-- **Honest open items** (see `.claude/OPEN_ISSUES.md`): signing-secret custody &
-  rotation (both HMAC secrets), Action-mode replay bound, preview-permission and
-  preview-privacy caveats, live triage retrieval eval not yet re-run at ≥90% for
-  the recorded numbers.
+  Omri".
 
 ## Context to pick up cleanly
 
@@ -74,6 +79,8 @@ the whole tree is Prettier-clean.)
   (+ `pnpm format:check` kept clean).
 - **No auto-merge, ever. Triage before code. Trust tiers are a security
   boundary. Capture is opt-in/maskable. Local-first.** Not up for relaxation.
+- Installing runs the target repo's (and its dependencies') lifecycle scripts
+  unsandboxed — logged in `.claude/OPEN_ISSUES.md` as a widening of the existing
+  check-runner sandboxing issue, not solved here.
 - Phase plans live under `.a5c/runs/…/artifacts/` (do not touch `.a5c/`).
-- Nothing is pushed; `main` is at the v2-6 merge commit locally, and the `v2-*`
-  branches are unmerged working history.
+- Nothing is pushed; the `v2-*` branches remain unmerged working history.

@@ -27,6 +27,30 @@ describe('explainPatchFailure — readable failure headlines', () => {
     );
   });
 
+  it('dependency install failure is explained as an install failure', () => {
+    const explanation = explainPatchFailure(
+      "dependency install failed (npm ci) — the repo's checks could not run: " +
+        'exited with code 1.\n\nInstall output (npm ci):\nnpm ERR! code EUSAGE',
+    );
+    expect(explanation.headline).toBe('Dependency install failed (npm ci)');
+    expect(explanation.advice).toContain('npm ci');
+    expect(explanation.advice).toContain('install.timeoutMs');
+    expect(explanation.advice).toContain('install: { enabled: false }');
+    // Never presented as a verdict on the agent's change.
+    expect(explanation.headline).not.toContain('failed in the target repo');
+    expect(explanation.raw).toContain('npm ERR! code EUSAGE');
+  });
+
+  it('a pnpm install failure names the pnpm command', () => {
+    const explanation = explainPatchFailure(
+      'dependency install failed (pnpm install --frozen-lockfile) — the ' +
+        "repo's checks could not run: exited with code 1.",
+    );
+    expect(explanation.headline).toBe(
+      'Dependency install failed (pnpm install --frozen-lockfile)',
+    );
+  });
+
   it('checks still failed after a bounded repair attempt', () => {
     const explanation = explainPatchFailure(
       'target repo checks still failed after 1 automated repair attempt: ' +

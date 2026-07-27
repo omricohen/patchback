@@ -246,6 +246,23 @@ describe('validateConfig', () => {
     ).toThrow(/confidenceThreshold/);
   });
 
+  it('accepts an absent or valid install block, rejects a bad timeout', () => {
+    expect(() => validateConfig(baseConfig())).not.toThrow();
+    expect(() => validateConfig(baseConfig({ install: {} }))).not.toThrow();
+    expect(() =>
+      validateConfig(baseConfig({ install: { enabled: false } })),
+    ).not.toThrow();
+    expect(() =>
+      validateConfig(baseConfig({ install: { timeoutMs: 600_000 } })),
+    ).not.toThrow();
+    expect(() =>
+      validateConfig(baseConfig({ install: { timeoutMs: 0 } })),
+    ).toThrow(/install.timeoutMs/);
+    expect(() =>
+      validateConfig(baseConfig({ install: { timeoutMs: -1 } })),
+    ).toThrow(/install.timeoutMs/);
+  });
+
   describe('tokenExchange', () => {
     it('accepts an absent, empty, or fully-specified block', () => {
       expect(() => validateConfig(baseConfig())).not.toThrow();

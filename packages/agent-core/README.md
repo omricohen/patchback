@@ -15,9 +15,14 @@ itself behind a pluggable adapter interface.
 - **Repo reader** — surfaces README / CONTRIBUTING / AGENTS.md / package.json
   conventions to the agent.
 - **Scratch-dir lifecycle** — per-job working dir with guaranteed cleanup.
+- **Dependency installer** — installs the scratch clone's dependencies with the
+  detected package manager (`npm ci`, `pnpm install --frozen-lockfile`, …)
+  before the checks run, so the repo's own scripts actually exist. Skipped when
+  there is no `package.json`, no detected checks, or install is turned off.
 - **Check runner** — detects and runs the target repo's own lint / test /
-  typecheck scripts. Note: these scripts run unsandboxed as your user, right
-  after the agent writes changes — treat target repos accordingly.
+  typecheck scripts. Note: these scripts — and the install's lifecycle scripts
+  (`postinstall` and friends, including dependencies') — run unsandboxed as your
+  user, right after the agent writes changes: treat target repos accordingly.
 
 Part of the Patchback monorepo — see the
 [root README](https://github.com/omricohen/patchback#readme). MIT licensed.

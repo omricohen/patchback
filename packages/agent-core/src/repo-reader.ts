@@ -73,6 +73,67 @@ function packageManagerFromField(field: unknown): PackageManager | undefined {
   return undefined;
 }
 
+export interface PackageManagerDetection {
+  /** Lockfile first, then package.json `packageManager`, else npm. */
+  packageManager: PackageManager;
+  /**
+   * The lockfile that decided it (repo-root-relative name), absent when no
+   * lockfile matched. Consumers that need the reproducible install form
+   * (`npm ci`, `--frozen-lockfile`) key off this.
+   */
+  lockfile?: string;
+  /** Raw package.json `packageManager` field when present, e.g. `yarn@4.1.0`. */
+  packageManagerField?: string;
+  /** False when the repo root has no package.json at all. */
+  hasPackageJson: boolean;
+}
+
+/**
+ * Lockfile-first package-manager detection for a repo root — the single
+ * implementation, shared by {@link readRepoConventions} and the dependency
+ * installer. Read-only; never executes anything from the target repo.
+ */
+export async function detectPackageManager(
+  repoDir: string,
+): Promise<PackageManagerDetection> {
+  const rawPackageJson = await readTextIfExists(
+    path.join(repoDir, 'package.json'),
+  );
+  let packageManagerField: string | undefined;
+  if (rawPackageJson !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(rawPackageJson);
+      if (parsed !== null && typeof parsed === 'object') {
+        const field = (parsed as Record<string, unknown>).packageManager;
+        if (typeof field === 'string') packageManagerField = field;
+      }
+    } catch {
+      // Unparsable package.json: lockfiles still decide.
+    }
+  }
+
+  let lockfile: string | undefined;
+  let packageManager: PackageManager | undefined;
+  for (const [candidate, pm] of LOCKFILES) {
+    if ((await readTextIfExists(path.join(repoDir, candidate))) !== undefined) {
+      lockfile = candidate;
+      packageManager = pm;
+      break;
+    }
+  }
+
+  const detection: PackageManagerDetection = {
+    packageManager:
+      packageManager ?? packageManagerFromField(packageManagerField) ?? 'npm',
+    hasPackageJson: rawPackageJson !== undefined,
+  };
+  if (lockfile !== undefined) detection.lockfile = lockfile;
+  if (packageManagerField !== undefined) {
+    detection.packageManagerField = packageManagerField;
+  }
+  return detection;
+}
+
 /**
  * Read a target repo's conventions from `repoDir` (the repo root).
  * Missing/unparsable files degrade gracefully — this never throws for an
@@ -86,7 +147,6 @@ export async function readRepoConventions(
 
   let scripts: Record<string, string> = {};
   let packageName: string | undefined;
-  let pmField: PackageManager | undefined;
 
   const rawPackageJson = await readTextIfExists(
     path.join(repoDir, 'package.json'),
@@ -97,7 +157,6 @@ export async function readRepoConventions(
       if (parsed !== null && typeof parsed === 'object') {
         const pkg = parsed as Record<string, unknown>;
         if (typeof pkg.name === 'string') packageName = pkg.name;
-        pmField = packageManagerFromField(pkg.packageManager);
         if (pkg.scripts !== null && typeof pkg.scripts === 'object') {
           for (const [key, value] of Object.entries(
             pkg.scripts as Record<string, unknown>,
@@ -112,14 +171,7 @@ export async function readRepoConventions(
     }
   }
 
-  let packageManager: PackageManager | undefined;
-  for (const [lockfile, pm] of LOCKFILES) {
-    if ((await readTextIfExists(path.join(repoDir, lockfile))) !== undefined) {
-      packageManager = pm;
-      break;
-    }
-  }
-  packageManager = packageManager ?? pmField ?? 'npm';
+  const { packageManager } = await detectPackageManager(repoDir);
 
   const docs: RepoConventions['docs'] = {};
   for (const [key, candidates] of DOC_CANDIDATES) {

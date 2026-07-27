@@ -18,6 +18,26 @@ export function explainPatchFailure(
 ): FailureExplanation {
   const raw = error ?? 'unknown error';
 
+  // Install first: the checks never ran, so this must never be read as (or
+  // matched by) a check failure.
+  const installMatch = /dependency install failed \(([^)]+)\)/.exec(raw);
+  if (installMatch !== null) {
+    const command = installMatch[1] ?? 'the install command';
+    return {
+      headline: `Dependency install failed (${command})`,
+      advice:
+        `Patchback runs \`${command}\` in its scratch clone so the repo’s own ` +
+        'checks can run — the checks themselves never started, so this is not ' +
+        'a verdict on the agent’s change. Run that exact command on a clean ' +
+        'clone: the usual causes are a lockfile out of sync with package.json ' +
+        '(for `npm ci`/`--frozen-lockfile`), a private registry the runner ' +
+        'cannot authenticate to, or no network. If the machine pre-installs ' +
+        'dependencies, set `install: { enabled: false }`; if the install is ' +
+        'just slow, raise `install.timeoutMs` (default 5 minutes).',
+      raw,
+    };
+  }
+
   const repairMatch =
     /target repo checks still failed after \d+ automated repair attempt: (.+?)\./.exec(
       raw,

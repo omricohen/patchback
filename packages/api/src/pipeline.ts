@@ -9,9 +9,12 @@ import type {
 import {
   checkoutNewBranch,
   cloneRepository,
-  detectAndRunChecks,
+  detectChecks,
+  DependencyInstallError,
   executeWithRepair,
+  installDependencies,
   listNewTopLevelDotDirs,
+  runChecks as runDetectedChecks,
   withScratchDir,
   type ChangedFile,
   type ChecksReport,
@@ -61,6 +64,22 @@ export interface RepairOptions {
   enabled?: boolean;
 }
 
+/**
+ * Dependency install in the scratch clone, before the target repo's checks
+ * run. ON by default: a fresh clone has no `node_modules`, so without it a
+ * real repo's own `lint`/`test` scripts cannot even start.
+ *
+ * The install runs at most ONCE per job (never again for the post-repair
+ * re-check) and is skipped entirely when the repo has no package.json or no
+ * detected checks.
+ */
+export interface InstallOptions {
+  /** Default true. Set false when the runner pre-provisions dependencies. */
+  enabled?: boolean;
+  /** Install timeout in ms. Default 5 minutes (`DEFAULT_INSTALL_TIMEOUT_MS`). */
+  timeoutMs?: number;
+}
+
 export interface DefaultPipelineOptions {
   adapter: AgentAdapter;
   githubClient: GitHubClient;
@@ -74,6 +93,8 @@ export interface DefaultPipelineOptions {
   log?: (message: string) => void;
   /** Bounded repair after failing checks. Default: enabled, one attempt. */
   repair?: RepairOptions;
+  /** Dependency install before the checks. Default: enabled, 5-minute timeout. */
+  install?: InstallOptions;
 }
 
 /** Working branch name for a job. */
@@ -85,7 +106,8 @@ export function patchBranchName(jobId: string): string {
  * The default pipeline:
  *
  * scratch dir → clone target repo → new branch → adapter prepare/plan/execute
- * → check-runner (target repo's own lint/typecheck/test) → read changed files
+ * → install dependencies (once, only when there are checks to run) →
+ * check-runner (target repo's own lint/typecheck/test) → read changed files
  * → createBranch + commitFiles (the agent leaves the tree dirty; committing is
  * ours) → openPullRequest (linking the issue).
  *
@@ -100,6 +122,8 @@ export function createDefaultPatchPipeline(
     options;
   const log = options.log ?? ((message: string): void => console.warn(message));
   const repairEnabled = options.repair?.enabled ?? true;
+  const installEnabled = options.install?.enabled ?? true;
+  const installTimeoutMs = options.install?.timeoutMs;
 
   return {
     async run(brief: GuardedTaskBrief, job: Job): Promise<PatchPipelineResult> {
@@ -122,14 +146,39 @@ export function createDefaultPatchPipeline(
             // enabled — run exactly one bounded repair invocation before
             // re-checking. The whole loop is internal to patch.running; the
             // diff ceiling is enforced cumulatively by the adapter's execute().
-            const runChecks = (): Promise<ChecksReport> =>
-              detectAndRunChecks(
+            // Dependencies are installed at most once per job, lazily on the
+            // first check run: the clone has no `node_modules`, so without it
+            // the repo's own scripts fail with "command not found". The repair
+            // re-check reuses the same install (`installed` latches).
+            let installed = false;
+            const runChecks = async (): Promise<ChecksReport> => {
+              const packageManager = ctx.conventions?.packageManager;
+              const checks = detectChecks(ctx.conventions?.scripts ?? {});
+              if (!installed) {
+                installed = true;
+                const result = await installDependencies(workDir, {
+                  hasChecks: checks.length > 0,
+                  enabled: installEnabled,
+                  log,
+                  ...(packageManager !== undefined ? { packageManager } : {}),
+                  ...(installTimeoutMs !== undefined
+                    ? { timeoutMs: installTimeoutMs }
+                    : {}),
+                });
+                // An install failure is NOT a check failure: the checks never
+                // ran. Throwing here fails the job with the installer's own
+                // message (the outer catch turns it into `patch.failed`), so
+                // no repair attempt is spent on a tree with no dependencies.
+                if (result.status === 'failed') {
+                  throw new DependencyInstallError(result);
+                }
+              }
+              return runDetectedChecks(
                 workDir,
-                ctx.conventions?.scripts ?? {},
-                ctx.conventions?.packageManager !== undefined
-                  ? { packageManager: ctx.conventions.packageManager }
-                  : undefined,
+                checks,
+                packageManager !== undefined ? { packageManager } : undefined,
               );
+            };
             const outcome = await executeWithRepair({
               adapter,
               ctx,
