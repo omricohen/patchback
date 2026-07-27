@@ -181,36 +181,51 @@ describe('git helpers', () => {
     });
 
     it('clones the requested branch, not the repo default', async () => {
-    // Regression: a plain clone checks out the DEFAULT branch, so a job with a
-    // non-default baseBranch would have the agent edit default-branch code
-    // while the PR targets a different base — a diff against the wrong
-    // ancestor. cloneRepository must honour the branch it is given.
-    const workDir = await mkdtemp(path.join(os.tmpdir(), 'patchback-clone-branch-'));
-    const sourceDir = path.join(workDir, 'source');
-    const cloneDir = path.join(workDir, 'clone');
-    await runGit(workDir, ['init', '--quiet', '--initial-branch=main', 'source']);
-    await runGit(sourceDir, ['config', 'user.email', 'test@example.com']);
-    await runGit(sourceDir, ['config', 'user.name', 'Patchback Test']);
-    await writeFile(path.join(sourceDir, 'a.txt'), 'default-branch content\n');
-    await runGit(sourceDir, ['add', '.']);
-    await runGit(sourceDir, ['commit', '--quiet', '-m', 'init']);
-    // A second branch whose content differs from the default.
-    await runGit(sourceDir, ['checkout', '--quiet', '-b', 'demo-base']);
-    await writeFile(path.join(sourceDir, 'a.txt'), 'base-branch content\n');
-    await runGit(sourceDir, ['add', '.']);
-    await runGit(sourceDir, ['commit', '--quiet', '-m', 'base branch change']);
-    await runGit(sourceDir, ['checkout', '--quiet', 'main']);
+      // Regression: a plain clone checks out the DEFAULT branch, so a job with a
+      // non-default baseBranch would have the agent edit default-branch code
+      // while the PR targets a different base — a diff against the wrong
+      // ancestor. cloneRepository must honour the branch it is given.
+      const workDir = await mkdtemp(
+        path.join(os.tmpdir(), 'patchback-clone-branch-'),
+      );
+      const sourceDir = path.join(workDir, 'source');
+      const cloneDir = path.join(workDir, 'clone');
+      await runGit(workDir, [
+        'init',
+        '--quiet',
+        '--initial-branch=main',
+        'source',
+      ]);
+      await runGit(sourceDir, ['config', 'user.email', 'test@example.com']);
+      await runGit(sourceDir, ['config', 'user.name', 'Patchback Test']);
+      await writeFile(
+        path.join(sourceDir, 'a.txt'),
+        'default-branch content\n',
+      );
+      await runGit(sourceDir, ['add', '.']);
+      await runGit(sourceDir, ['commit', '--quiet', '-m', 'init']);
+      // A second branch whose content differs from the default.
+      await runGit(sourceDir, ['checkout', '--quiet', '-b', 'demo-base']);
+      await writeFile(path.join(sourceDir, 'a.txt'), 'base-branch content\n');
+      await runGit(sourceDir, ['add', '.']);
+      await runGit(sourceDir, [
+        'commit',
+        '--quiet',
+        '-m',
+        'base branch change',
+      ]);
+      await runGit(sourceDir, ['checkout', '--quiet', 'main']);
 
-    await cloneRepository(sourceDir, cloneDir, 'demo-base');
+      await cloneRepository(sourceDir, cloneDir, 'demo-base');
 
-    expect(await currentBranch(cloneDir)).toBe('demo-base');
-    expect(await readFile(path.join(cloneDir, 'a.txt'), 'utf8')).toBe(
-      'base-branch content\n',
-    );
-    await rm(workDir, { recursive: true, force: true });
-  });
+      expect(await currentBranch(cloneDir)).toBe('demo-base');
+      expect(await readFile(path.join(cloneDir, 'a.txt'), 'utf8')).toBe(
+        'base-branch content\n',
+      );
+      await rm(workDir, { recursive: true, force: true });
+    });
 
-  it('stays excluded on repeated sweeps of the same tree', async () => {
+    it('stays excluded on repeated sweeps of the same tree', async () => {
       await initRepoWithBase(workDir);
       await writeFile(path.join(workDir, 'src.txt'), 'one\nTWO\n');
       await mkdir(path.join(workDir, '.a5c'));
