@@ -109,7 +109,9 @@ export function createDefaultPatchPipeline(
           job.id,
           async (dir) => {
             const workDir = path.join(dir, 'repo');
-            await cloneRepository(repoSource, workDir);
+            // Clone the BASE branch, not the repo default: the agent must
+            // read and edit the same code the PR will be diffed against.
+            await cloneRepository(repoSource, workDir, baseBranch);
             await checkoutNewBranch(workDir, branch);
 
             const ctx: AgentContext = { jobId: job.id, brief, workDir };

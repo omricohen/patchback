@@ -60,13 +60,27 @@ export async function isGitWorkTree(dir: string): Promise<boolean> {
   }
 }
 
-/** Clone `source` (local path or URL) into `dest`. */
+/**
+ * Clone `source` (local path or URL) into `dest`.
+ *
+ * `branch` MUST be passed whenever the job targets a base branch other than
+ * the repo's default: a plain clone checks out the default branch, so the
+ * agent would read and edit default-branch code while the PR targets a
+ * different base — producing a diff computed against the wrong ancestor.
+ */
 export async function cloneRepository(
   source: string,
   dest: string,
+  branch?: string,
 ): Promise<void> {
   // cwd is irrelevant for clone with absolute dest; use dest's parent-safe '.'
-  await runGit(process.cwd(), ['clone', '--quiet', source, dest]);
+  await runGit(process.cwd(), [
+    'clone',
+    '--quiet',
+    ...(branch !== undefined ? ['--branch', branch] : []),
+    source,
+    dest,
+  ]);
 }
 
 /** Create and check out a new branch in `dir`. */
