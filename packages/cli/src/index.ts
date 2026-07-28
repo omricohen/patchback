@@ -73,6 +73,17 @@ export {
   type InitGithubActionResult,
 } from './init.js';
 export {
+  DEFAULT_CALLBACK_TIMEOUT_MS,
+  resolveCallbackTarget,
+  sendCallback,
+  serializeCallbackBody,
+  validateCallbackUrl,
+  type CallbackDelivery,
+  type CallbackFetch,
+  type CallbackPayload,
+  type CallbackTarget,
+} from './callback.js';
+export {
   readIssueEvent,
   runCi,
   type CiIssueEvent,
@@ -93,7 +104,7 @@ Usage:
   patchback init [--force]              Interactive setup (writes ${CONFIG_FILE_NAME} + .env)
   patchback init --github-action        Scaffold GitHub Action mode (workflow + gh secret steps)
   patchback dev [--port N]              Run the local API + workers + widget (in-memory)
-  patchback ci                          Process a patchback issue inside GitHub Actions
+  patchback ci [--callback-url URL]     Process a patchback issue inside GitHub Actions
   patchback help                        Show this help
   patchback version                     Print the version
 
@@ -103,6 +114,13 @@ environment / .env (GITHUB_TOKEN, ANTHROPIC_API_KEY) and are never printed.
 patchback ci runs inside a GitHub Action on a labeled patchback issue: it
 verifies the issue's signed HMAC marker and, only then, drives the item through
 triage and (if patchable) the patch pipeline to open a PR. It never merges.
+
+--callback-url (or PATCHBACK_CALLBACK_URL) POSTs the terminal outcome
+({ feedbackId, status, issueNumber, prUrl?, userSummary?, error? }) to your own
+app, signed with PATCHBACK_CALLBACK_SECRET — or PATCHBACK_SIGNING_SECRET if
+that is unset — in the x-patchback-signature header. https only, except
+http://localhost for local testing. The callback is best effort: it is retried
+once and never changes the job's exit code.
 `;
 
 async function commandDev(args: string[]): Promise<void> {
@@ -191,7 +209,11 @@ async function commandInit(args: string[]): Promise<void> {
 }
 
 async function commandCi(args: string[]): Promise<void> {
-  parseArgs({ args, options: {}, allowPositionals: false });
+  const parsed = parseArgs({
+    args,
+    options: { 'callback-url': { type: 'string' } },
+    allowPositionals: false,
+  });
   const cwd = process.cwd();
   await loadDotEnv(cwd);
   const config = await loadConfigFile(cwd);
@@ -210,10 +232,15 @@ async function commandCi(args: string[]): Promise<void> {
   }
   const event = await readIssueEvent(eventPath);
 
+  // The flag wins; the env var is the fallback so the workflow can set it once.
+  const callbackUrl =
+    parsed.values['callback-url'] ?? process.env.PATCHBACK_CALLBACK_URL;
+
   const result = await runCi({
     config,
     repo,
     event,
+    ...(callbackUrl !== undefined && callbackUrl !== '' ? { callbackUrl } : {}),
     secrets: {
       ...(process.env.GITHUB_TOKEN !== undefined
         ? { githubToken: process.env.GITHUB_TOKEN }
@@ -223,6 +250,9 @@ async function commandCi(args: string[]): Promise<void> {
         : {}),
       ...(process.env.PATCHBACK_SIGNING_SECRET !== undefined
         ? { signingSecret: process.env.PATCHBACK_SIGNING_SECRET }
+        : {}),
+      ...(process.env.PATCHBACK_CALLBACK_SECRET !== undefined
+        ? { callbackSecret: process.env.PATCHBACK_CALLBACK_SECRET }
         : {}),
     },
     log: (line) => process.stdout.write(`${line}\n`),
