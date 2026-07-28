@@ -126,9 +126,11 @@ export async function handleCallback(rawBody: string, headers: Headers) {
 }
 ```
 
-The sending side (in the workflow, or anywhere you post the outcome) uses
-`signCallbackBody(rawBody, secret)`, which returns a `sha256=<hex>` value for
-that same header.
+The sending side uses `signCallbackBody(rawBody, secret)`, which returns the
+`sha256=<hex>` value for that same header. Note that `patchback ci` comments the
+outcome on the issue but does not POST the callback for you yet — add one
+workflow step after it that signs and posts, or reconcile from the PR. See the
+[integration doc](https://github.com/omricohen/patchback/blob/main/docs/integrations/bring-your-own-ui.md#the-callback).
 
 ## The trust-tier contract
 

@@ -51,7 +51,7 @@ guarded brief, same agent isolation, same diff ceiling, same **no auto-merge**.
    agent run, no GitHub write.
 5. **Patch.** On a valid marker, the item goes through triage → guarded brief →
    agent → lint/tests → PR. A human reviews and merges. Patchback never merges.
-6. **Report back.** The workflow POSTs the outcome to your endpoint with an
+6. **Report back.** A workflow step POSTs the outcome to your endpoint with an
    HMAC over the raw body (`x-patchback-signature`). You verify it and update
    the same database row with the PR url and the plain-language summary, which
    your own UI shows the submitter.
@@ -116,9 +116,19 @@ re-serializing a parsed body changes the bytes and will not verify. `state` is
 one of the canonical job states, so your row can carry the same vocabulary the
 rest of Patchback uses.
 
+**Today you own the sending step.** `patchback ci` posts the outcome as a
+comment on the triggering issue; it does not yet POST a callback for you. So the
+workflow gets one more step after `patchback ci` that signs the outcome with
+`signCallbackBody` and posts it — a few lines of `node -e`, or a small script in
+the repo — using the same `@patchback/ingest` helpers. The alternative, if you
+would rather not add a step, is to subscribe to your own repo's pull-request
+webhook and match on the branch name (`patchback/job-<feedbackId>`), which
+carries your `feedbackId` by construction.
+
 Treat the callback as advisory-but-authenticated: it tells you what happened,
-and the PR link is the source of truth. If your endpoint is down, the PR still
-exists; re-deliver or reconcile from the issue.
+and the PR link is the source of truth. There is no retry and no replay
+protection on it — if your endpoint is down, the outcome is lost, but the PR and
+the issue comment both still exist to reconcile from.
 
 ## Getting started
 
