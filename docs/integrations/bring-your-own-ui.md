@@ -51,10 +51,10 @@ guarded brief, same agent isolation, same diff ceiling, same **no auto-merge**.
    agent run, no GitHub write.
 5. **Patch.** On a valid marker, the item goes through triage → guarded brief →
    agent → lint/tests → PR. A human reviews and merges. Patchback never merges.
-6. **Report back.** A workflow step POSTs the outcome to your endpoint with an
-   HMAC over the raw body (`x-patchback-signature`). You verify it and update
-   the same database row with the PR url and the plain-language summary, which
-   your own UI shows the submitter.
+6. **Report back.** `patchback ci --callback-url <url>` POSTs the outcome to
+   your endpoint with an HMAC over the raw body (`x-patchback-signature`). You
+   verify it and update the same database row with the PR url and the
+   plain-language summary, which your own UI shows the submitter.
 
 ## The security model
 
@@ -83,9 +83,10 @@ not the issue author.
 - **Least-privilege token.** The token your backend holds needs `issues: write`
   on one repo. The agent's write powers live in the workflow's `GITHUB_TOKEN`
   (`contents`/`issues`/`pull-requests: write`), scoped to that run.
-- **Two secrets, two jobs.** Use a different value for the marker secret and the
-  callback secret so a leak of one does not grant the other. Both are symmetric;
-  see the rotation section in the
+- **Two secrets, two jobs.** The callback may reuse the marker secret — the
+  simple path, and what happens when `PATCHBACK_CALLBACK_SECRET` is unset — but
+  a dedicated callback secret is stricter: a leak of one then does not grant the
+  other. Both are symmetric; see the rotation section in the
   [package README](../../packages/ingest/README.md#rotating-the-signing-secret).
 
 ### What this does not defend against
@@ -99,48 +100,78 @@ not the issue author.
 
 ## The callback
 
+One flag closes the loop. Add `--callback-url` to the `patchback ci` step (or
+set `PATCHBACK_CALLBACK_URL`, or pass `callback-url` to the composite action):
+
+```yaml
+- run: npx --yes patchback@0.2.0 ci --callback-url https://your.app/api/patchback/callback
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    PATCHBACK_SIGNING_SECRET: ${{ secrets.PATCHBACK_SIGNING_SECRET }}
+    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    # Optional; without it the marker secret signs the callback.
+    PATCHBACK_CALLBACK_SECRET: ${{ secrets.PATCHBACK_CALLBACK_SECRET }}
+```
+
 The Action has no session, so the callback authenticates itself with an HMAC
 over the **raw** body:
 
 ```
-POST https://your-app.example.com/api/patchback/callback
+POST https://your.app/api/patchback/callback
 x-patchback-signature: sha256=<hex>
 content-type: application/json
 
-{ "feedbackId": "...", "state": "pr.opened",
+{ "feedbackId": "...", "status": "patched", "issueNumber": 42,
   "prUrl": "https://github.com/...", "userSummary": "..." }
 ```
 
 Verify with `verifyCallbackSignature(rawBody, header, secret)` before parsing —
-re-serializing a parsed body changes the bytes and will not verify. `state` is
-one of the canonical job states, so your row can carry the same vocabulary the
-rest of Patchback uses.
+re-serializing a parsed body changes the bytes and will not verify. `status` is
+the CI outcome: `patched`, `patch_failed`, `needs_human`, or
+`needs_clarification`. `error` is present only on `patch_failed`, and `prUrl` /
+`userSummary` only on `patched`.
 
-**Today you own the sending step.** `patchback ci` posts the outcome as a
-comment on the triggering issue; it does not yet POST a callback for you. So the
-workflow gets one more step after `patchback ci` that signs the outcome with
-`signCallbackBody` and posts it — a few lines of `node -e`, or a small script in
-the repo — using the same `@patchback/ingest` helpers. The alternative, if you
-would rather not add a step, is to subscribe to your own repo's pull-request
-webhook and match on the branch name (`patchback/job-<feedbackId>`), which
-carries your `feedbackId` by construction.
+What the sender guarantees:
+
+- **Every terminal outcome is reported**, not just the happy one. A row that
+  says "filed" forever is the failure this closes, and `needs_human` — "we
+  looked at this and it needs a person" — is as useful to your UI as a PR link.
+- **A neutral exit reports nothing.** When the marker is absent, forged,
+  tampered, cross-repo or stale, there is no authenticated `feedbackId` to
+  attribute a report to, and sending anyway would let anyone who can apply a
+  label make the workflow issue outbound requests to your host.
+- **Signed or not sent.** The secret is `PATCHBACK_CALLBACK_SECRET`, falling
+  back to `PATCHBACK_SIGNING_SECRET`. A callback URL with neither is a
+  configuration error that stops the run before triage — never an unsigned POST.
+- **https only**, except `http://localhost` / `http://127.0.0.1` for local
+  testing. The signature authenticates the body; it does not encrypt it.
+- **It cannot fail your job.** 10s timeout, one retry on a transport error or a
+  5xx (never on a 4xx — that is your endpoint's considered answer), one log
+  line, and the run still exits with the outcome it actually had.
 
 Treat the callback as advisory-but-authenticated: it tells you what happened,
-and the PR link is the source of truth. There is no retry and no replay
-protection on it — if your endpoint is down, the outcome is lost, but the PR and
-the issue comment both still exist to reconcile from.
+and the PR link is the source of truth. There is still no replay protection on
+the body, and after the single retry a delivery is given up on — if your
+endpoint was down for that window, the PR and the issue comment both still exist
+to reconcile from. Your repo's own pull-request webhook is a second
+reconciliation path: the branch name (`patchback/job-<feedbackId>`) carries your
+`feedbackId` by construction.
 
 ## Getting started
 
 1. `pnpm add @patchback/ingest` in the app.
-2. Generate two secrets (`openssl rand -hex 32`) and set both on the app and on
-   the repo (`gh secret set`).
+2. Generate the marker secret (`openssl rand -hex 32`) and set it on both the
+   app and the repo (`gh secret set`). Add a separate callback secret if you
+   want the stricter split.
 3. Mint a fine-grained GitHub token with `issues: write` on the target repo, for
    the app only.
 4. Add the workflow: `npx patchback init --github-action` in the target repo
-   scaffolds a least-privilege `.github/workflows/patchback.yml`.
+   scaffolds a least-privilege `.github/workflows/patchback.yml`. Uncomment the
+   `PATCHBACK_CALLBACK_URL` line it leaves for you (or add `--callback-url` to
+   the run line) and point it at your endpoint.
 5. Call `fileFeedbackIssue` from your submit handler, and verify the callback on
-   an endpoint of your choosing.
+   that endpoint. Point `--callback-url` at `http://localhost:3000/...` while
+   you develop — plain http is allowed there and nowhere else.
 
 The complete code example is in the
 [package README](../../packages/ingest/README.md).

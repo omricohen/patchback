@@ -167,6 +167,26 @@ describe('renderWorkflow — least-privilege, HMAC-gated, no auto-merge', () => 
     expect(actionable.toLowerCase()).not.toContain('merge');
   });
 
+  it('leaves the outcome callback OPT-IN: documented in comments, absent from the env', () => {
+    const yaml = renderWorkflow();
+    const doc = parseYaml(yaml) as {
+      jobs: { patchback: { steps: Array<Record<string, unknown>> } };
+    };
+    const runStep = doc.jobs.patchback.steps.find(
+      (s) => typeof s.run === 'string',
+    );
+    // Nothing is sent by default — the keys exist only as commented guidance.
+    expect(Object.keys(runStep?.env as Record<string, string>)).not.toContain(
+      'PATCHBACK_CALLBACK_URL',
+    );
+    expect(Object.keys(runStep?.env as Record<string, string>)).not.toContain(
+      'PATCHBACK_CALLBACK_SECRET',
+    );
+    expect(yaml).toContain('# PATCHBACK_CALLBACK_URL:');
+    expect(yaml).toContain('# PATCHBACK_CALLBACK_SECRET:');
+    expect(yaml).toContain('--callback-url');
+  });
+
   it('respects a custom label and version', () => {
     const yaml = renderWorkflow({ label: 'pb-triage', version: '1.2.3' });
     const doc = parseYaml(yaml) as { jobs: { patchback: { if: string } } };

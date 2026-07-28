@@ -22,6 +22,23 @@ inputs:
       ${{ secrets.GITHUB_TOKEN }} with those permissions set at the workflow
       level.
     required: true
+  callback-url:
+    description: >-
+      Optional. POST the terminal outcome ({ feedbackId, status, issueNumber,
+      prUrl?, userSummary?, error? }) to your own app, signed in the
+      x-patchback-signature header — for apps that file feedback from their own
+      UI with @patchback/ingest. https only (http allowed for localhost).
+      Empty (the default) disables the callback entirely.
+    required: false
+    default: ''
+  callback-secret:
+    description: >-
+      Optional dedicated HMAC secret for the callback
+      (repo secret PATCHBACK_CALLBACK_SECRET). Leave empty to sign the callback
+      with the marker secret instead; a dedicated secret is the stricter
+      choice, since a leak of one key then does not grant the other.
+    required: false
+    default: ''
   version:
     description: Published patchback CLI version to run (pin to an exact version).
     required: false
@@ -41,3 +58,7 @@ runs:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         PATCHBACK_SIGNING_SECRET: ${{ inputs.signing-secret }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        # Both empty by default: no URL means no callback is attempted at all,
+        # and no callback secret means the marker secret signs it.
+        PATCHBACK_CALLBACK_URL: ${{ inputs.callback-url }}
+        PATCHBACK_CALLBACK_SECRET: ${{ inputs.callback-secret }}

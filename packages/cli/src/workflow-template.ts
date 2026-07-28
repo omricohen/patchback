@@ -11,7 +11,10 @@
  *   host's own preview URL) at the workflow level, which drops everything else
  *   to `none`;
  * - serializes per-issue via `concurrency` and bounds a stuck run with
- *   `timeout-minutes`.
+ *   `timeout-minutes`;
+ * - leaves the bring-your-own-UI outcome callback COMMENTED OUT: it is opt-in,
+ *   because most repos have no endpoint to call, and a URL that is never
+ *   uncommented is a URL that never receives a signed body by accident.
  */
 
 export interface WorkflowTemplateOptions {
@@ -84,5 +87,13 @@ jobs:
           ANTHROPIC_API_KEY: \${{ secrets.ANTHROPIC_API_KEY }}
           PATCHBACK_SIGNING_SECRET: \${{ secrets.PATCHBACK_SIGNING_SECRET }}
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          # Filing feedback from your OWN app's UI (@patchback/ingest)? Report
+          # the outcome back to it: uncomment the URL below (or pass
+          # \`--callback-url <url>\` on the run line above). https only, except
+          # http://localhost. The body is signed with PATCHBACK_CALLBACK_SECRET
+          # if you set one — \`gh secret set PATCHBACK_CALLBACK_SECRET\` — and
+          # otherwise with the marker secret above. Off by default.
+          # PATCHBACK_CALLBACK_URL: https://your.app/api/patchback/callback
+          # PATCHBACK_CALLBACK_SECRET: \${{ secrets.PATCHBACK_CALLBACK_SECRET }}
 `;
 }

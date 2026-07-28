@@ -57,12 +57,36 @@ jobs:
 
 ## Inputs
 
-| Input               | Required | Description                                                              |
-| ------------------- | -------- | ------------------------------------------------------------------------ |
-| `anthropic-api-key` | yes      | Triage + agent key. Store as a repo secret.                              |
-| `signing-secret`    | yes      | Shared HMAC secret; must equal the ingest's. Store as a repo secret.     |
-| `github-token`      | yes      | `${{ secrets.GITHUB_TOKEN }}` with the three write scopes above.         |
-| `version`           | no       | Published CLI version to run. Pin to an exact version (default `0.0.1`). |
+| Input               | Required | Description                                                                             |
+| ------------------- | -------- | --------------------------------------------------------------------------------------- |
+| `anthropic-api-key` | yes      | Triage + agent key. Store as a repo secret.                                             |
+| `signing-secret`    | yes      | Shared HMAC secret; must equal the ingest's. Store as a repo secret.                    |
+| `github-token`      | yes      | `${{ secrets.GITHUB_TOKEN }}` with the three write scopes above.                        |
+| `callback-url`      | no       | Report the outcome to your own app (https only, or `http://localhost`). Off when empty. |
+| `callback-secret`   | no       | Dedicated HMAC secret for that callback. Empty ⇒ the marker secret signs it.            |
+| `version`           | no       | Published CLI version to run. Pin to an exact version (default `0.0.1`).                |
+
+### Reporting the outcome to your own app
+
+If your app files feedback from its own UI with
+[`@patchback/ingest`](../packages/ingest), set `callback-url` and the Action
+POSTs the terminal outcome to it — on **every** terminal outcome, including
+`patch_failed` and `needs_human`, so the row can stop saying "in progress":
+
+```yaml
+- uses: omricohen/patchback/action@v0
+  with:
+    anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+    signing-secret: ${{ secrets.PATCHBACK_SIGNING_SECRET }}
+    github-token: ${{ secrets.GITHUB_TOKEN }}
+    callback-url: https://your.app/api/patchback/callback
+    callback-secret: ${{ secrets.PATCHBACK_CALLBACK_SECRET }}
+```
+
+The body is signed with an HMAC in the `x-patchback-signature` header; verify it
+with `verifyCallbackSignature` before parsing. Delivery is best effort — one
+retry, then the run reports its real outcome regardless, because the pull
+request is the source of truth. A neutral exit (no valid marker) sends nothing.
 
 ## Secrets & least privilege
 

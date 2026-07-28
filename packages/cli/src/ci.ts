@@ -30,6 +30,12 @@ import {
   transitionJob,
 } from '@patchback/types';
 
+import {
+  resolveCallbackTarget,
+  sendCallback,
+  type CallbackFetch,
+  type CallbackPayload,
+} from './callback.js';
 import { parseRepoRef, type PatchbackConfig } from './config-file.js';
 import { CliError } from './errors.js';
 
@@ -58,6 +64,11 @@ export interface CiSecrets {
   anthropicApiKey?: string;
   /** Shared HMAC key; must equal the ingest's `issueEmitter.signingSecret`. */
   signingSecret?: string;
+  /**
+   * Dedicated HMAC key for the outcome callback
+   * (`PATCHBACK_CALLBACK_SECRET`). Falls back to `signingSecret` when unset.
+   */
+  callbackSecret?: string;
 }
 
 export interface CiSeams {
@@ -67,6 +78,8 @@ export interface CiSeams {
   githubClient?: GitHubClient;
   pipeline?: PatchPipeline;
   adapter?: AgentAdapter;
+  /** Injectable fetch for the outcome callback. Defaults to global fetch. */
+  fetch?: CallbackFetch;
 }
 
 /** The slice of the GitHub `issues` event payload the Action needs. */
@@ -87,6 +100,17 @@ export interface RunCiOptions {
   now?: () => Date;
   /** Marker freshness window override (ms). */
   freshnessWindowMs?: number;
+  /**
+   * `--callback-url` / `PATCHBACK_CALLBACK_URL`: where to POST the signed
+   * terminal outcome. Absent ⇒ no callback is attempted at all.
+   */
+  callbackUrl?: string;
+  /** Per-attempt callback timeout (ms). Default 10s. */
+  callbackTimeoutMs?: number;
+  /** Backoff before the callback's single retry (ms). Default 1s. */
+  callbackRetryDelayMs?: number;
+  /** Sleep injection for the callback retry, so tests do not wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export type CiOutcome =
@@ -106,6 +130,8 @@ export interface CiResult {
   prNumber?: number;
   prUrl?: string;
   branch?: string;
+  /** Plain-language "what changed", available the moment the PR opens. */
+  userSummary?: string;
   error?: string;
 }
 
@@ -142,12 +168,19 @@ export async function readIssueEvent(eventPath: string): Promise<CiIssueEvent> {
   };
 }
 
+/**
+ * Run the CI job and, when a callback URL is configured, report the terminal
+ * outcome to the integrator's endpoint.
+ *
+ * The callback is deliberately OUTSIDE the run: it observes the result and can
+ * never alter it. Config problems (bad URL, no secret) are resolved BEFORE the
+ * job starts so they fail loudly instead of surfacing after a PR is already
+ * open — but a delivery failure at the end is swallowed, because the pull
+ * request, not the callback, is the source of truth.
+ */
 export async function runCi(options: RunCiOptions): Promise<CiResult> {
-  const { config, event } = options;
   const secrets = options.secrets ?? {};
-  const seams = options.seams ?? {};
   const log = options.log ?? ((): void => {});
-  const issueNumber = event.issue.number;
 
   const signingSecret = secrets.signingSecret;
   if (signingSecret === undefined || signingSecret === '') {
@@ -157,6 +190,81 @@ export async function runCi(options: RunCiOptions): Promise<CiResult> {
         'ingest (see `patchback init --github-action`).',
     );
   }
+
+  // Resolve (and validate) the callback target up front: a mistyped URL or a
+  // missing secret is a config error the operator must see, not a surprise
+  // twenty minutes into an agent run.
+  const target = resolveCallbackTarget({
+    url: options.callbackUrl,
+    callbackSecret: secrets.callbackSecret,
+    signingSecret,
+  });
+
+  const result = await executeCi(options, signingSecret, log);
+
+  const payload = target === undefined ? undefined : callbackPayload(result);
+  if (target !== undefined && payload !== undefined) {
+    if (target.secretSource === 'signing') {
+      log(
+        'patchback ci: signing the outcome callback with ' +
+          'PATCHBACK_SIGNING_SECRET (no PATCHBACK_CALLBACK_SECRET set).',
+      );
+    }
+    // Best effort by design: never let a dead endpoint change the job outcome.
+    await sendCallback({
+      target,
+      payload,
+      log,
+      ...(options.seams?.fetch !== undefined
+        ? { fetch: options.seams.fetch }
+        : {}),
+      ...(options.callbackTimeoutMs !== undefined
+        ? { timeoutMs: options.callbackTimeoutMs }
+        : {}),
+      ...(options.callbackRetryDelayMs !== undefined
+        ? { retryDelayMs: options.callbackRetryDelayMs }
+        : {}),
+      ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+    });
+  }
+
+  return result;
+}
+
+/**
+ * The callback body for a terminal outcome, or `undefined` when there is
+ * nothing legitimate to report.
+ *
+ * A `neutral` exit is exactly that case: the marker was absent, forged,
+ * tampered, cross-repo or stale, so there is no verified `feedbackId` to
+ * attribute the report to — and POSTing anyway would let anyone who can label
+ * an issue make the workflow generate outbound requests to the callback host.
+ */
+function callbackPayload(result: CiResult): CallbackPayload | undefined {
+  if (result.outcome === 'neutral' || result.feedbackId === undefined) {
+    return undefined;
+  }
+  return {
+    feedbackId: result.feedbackId,
+    status: result.outcome,
+    issueNumber: result.issueNumber,
+    ...(result.prUrl !== undefined ? { prUrl: result.prUrl } : {}),
+    ...(result.userSummary !== undefined
+      ? { userSummary: result.userSummary }
+      : {}),
+    ...(result.error !== undefined ? { error: result.error } : {}),
+  };
+}
+
+async function executeCi(
+  options: RunCiOptions,
+  signingSecret: string,
+  log: (line: string) => void,
+): Promise<CiResult> {
+  const { config, event } = options;
+  const secrets = options.secrets ?? {};
+  const seams = options.seams ?? {};
+  const issueNumber = event.issue.number;
 
   // === THE GATE ===========================================================
   // Verify BEFORE constructing any client or touching the store, so an
@@ -369,6 +477,9 @@ export async function runCi(options: RunCiOptions): Promise<CiResult> {
       prUrl: finalJob.prUrl,
       ...(finalJob.branchName !== undefined
         ? { branch: finalJob.branchName }
+        : {}),
+      ...(finalJob.userSummary !== undefined && finalJob.userSummary !== ''
+        ? { userSummary: finalJob.userSummary }
         : {}),
     };
   }
