@@ -43,7 +43,8 @@ emitted no machine-readable output for such a step to consume.
 - Workflow template + action ship it **opt-in** (commented env lines, empty
   input defaults). Docs rewritten in `packages/ingest/README.md` and
   `docs/integrations/bring-your-own-ui.md`; the workaround wording is deleted.
-- 44 new tests (28 unit + 16 through `runCi`), all over fake fetch — no network.
+- 45 new tests (28 unit, 16 through `runCi`, 1 pinning the template's opt-in),
+  all over a fake fetch — no network anywhere in the suite.
 
 ## What's on `main` from the previous session
 
