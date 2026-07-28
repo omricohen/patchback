@@ -95,6 +95,21 @@ export async function submitFeedback(user: SessionUser, message: string) {
 
 ### Receiving the outcome
 
+Point the Action at your endpoint with one flag:
+
+```yaml
+- run: npx --yes patchback@0.2.0 ci --callback-url https://your.app/api/patchback/callback
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    PATCHBACK_SIGNING_SECRET: ${{ secrets.PATCHBACK_SIGNING_SECRET }}
+    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    # Optional: omit it and the marker secret above signs the callback instead.
+    PATCHBACK_CALLBACK_SECRET: ${{ secrets.PATCHBACK_CALLBACK_SECRET }}
+```
+
+`PATCHBACK_CALLBACK_URL` works as an env fallback, and the composite action
+takes `callback-url` / `callback-secret` inputs.
+
 The Action reports back with an HMAC over the raw body — there is no user
 session on that request, so the signature is the whole authorization.
 
@@ -118,7 +133,8 @@ export async function handleCallback(rawBody: string, headers: Headers) {
 
   const outcome = JSON.parse(rawBody);
   await db.feedback.update(outcome.feedbackId, {
-    status: outcome.state, // e.g. 'pr.opened'
+    // 'patched' | 'patch_failed' | 'needs_human' | 'needs_clarification'
+    status: outcome.status,
     prUrl: outcome.prUrl,
     summary: outcome.userSummary, // plain-language "what changed"
   });
@@ -126,10 +142,38 @@ export async function handleCallback(rawBody: string, headers: Headers) {
 }
 ```
 
+The body is exactly:
+
+```json
+{
+  "feedbackId": "your-own-id",
+  "status": "patched",
+  "issueNumber": 42,
+  "prUrl": "https://github.com/acme/webapp/pull/777",
+  "userSummary": "The export button now reads Export instead of Exprot.",
+  "error": "present only when the patch run failed"
+}
+```
+
+What to expect from it:
+
+- **It fires on every terminal outcome** — `patched`, `patch_failed`,
+  `needs_human`, `needs_clarification` — so a row never sits on "filed"
+  forever. "We looked at this and it needs a person" is a real answer worth
+  showing the reporter.
+- **It does not fire when the marker fails verification.** There is no
+  authenticated `feedbackId` to report, and otherwise anyone who can apply a
+  label could make the workflow call your endpoint.
+- **https only**, except `http://localhost` and `http://127.0.0.1`, so you can
+  still test the loop locally. A callback URL with no resolvable secret is a
+  startup error — an unsigned callback is never sent.
+- **Best effort.** One retry on a transport error or a 5xx (never on a 4xx),
+  then the run reports the outcome it actually had. An endpoint that is down
+  cannot fail the job, and the PR stays the source of truth.
+
 The sending side uses `signCallbackBody(rawBody, secret)`, which returns the
-`sha256=<hex>` value for that same header. Note that `patchback ci` comments the
-outcome on the issue but does not POST the callback for you yet — add one
-workflow step after it that signs and posts, or reconcile from the PR. See the
+`sha256=<hex>` value for that same header — use it directly if you post the
+outcome from somewhere else as well. See the
 [integration doc](https://github.com/omricohen/patchback/blob/main/docs/integrations/bring-your-own-ui.md#the-callback).
 
 ## The trust-tier contract
@@ -171,17 +215,25 @@ influence it, the boundary is gone.
 
 ## Environment
 
-| Name                        | Where it lives                        | What it is                                                                        |
-| --------------------------- | ------------------------------------- | --------------------------------------------------------------------------------- |
-| `PATCHBACK_SIGNING_SECRET`  | your backend **and** the repo secrets | Symmetric HMAC key for the marker. Both sides must hold the same value.           |
-| `PATCHBACK_GITHUB_TOKEN`    | your backend                          | Fine-grained token, `issues: write` on the one target repo. Nothing else.         |
-| `PATCHBACK_CALLBACK_SECRET` | your backend **and** the repo secrets | HMAC key for the outcome callback. Use a **different** value from the marker key. |
-| `ANTHROPIC_API_KEY`         | the repo secrets                      | Used by the agent inside the Action. Your backend never needs it.                 |
+| Name                        | Where it lives                        | What it is                                                                   |
+| --------------------------- | ------------------------------------- | ---------------------------------------------------------------------------- |
+| `PATCHBACK_SIGNING_SECRET`  | your backend **and** the repo secrets | Symmetric HMAC key for the marker. Both sides must hold the same value.      |
+| `PATCHBACK_GITHUB_TOKEN`    | your backend                          | Fine-grained token, `issues: write` on the one target repo. Nothing else.    |
+| `PATCHBACK_CALLBACK_SECRET` | your backend **and** the repo secrets | HMAC key for the outcome callback. Optional: unset, the marker key signs it. |
+| `PATCHBACK_CALLBACK_URL`    | the repo secrets / workflow env       | Where `patchback ci` POSTs the outcome. Not a secret; `--callback-url` wins. |
+| `ANTHROPIC_API_KEY`         | the repo secrets                      | Used by the agent inside the Action. Your backend never needs it.            |
 
 Generate secrets with `openssl rand -hex 32`. Set the repo side with
 `gh secret set PATCHBACK_SIGNING_SECRET`. Never write either secret to a file
 in the repo, and never log them — `fileFeedbackIssue` keeps them out of every
 result it returns.
+
+**Which secret signs the callback.** Reusing `PATCHBACK_SIGNING_SECRET` is the
+simple path: one value, two sides, nothing else to rotate. A dedicated
+`PATCHBACK_CALLBACK_SECRET` is the stricter one: the marker key and the
+callback key then leak independently, so an endpoint that mishandles the
+callback secret cannot be used to forge markers. Start simple if you like; when
+you set the dedicated secret, set it on **both** sides at once.
 
 ## Rotating the signing secret
 
