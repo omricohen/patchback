@@ -1,0 +1,50 @@
+{
+  "name": "@patchback/ingest",
+  "version": "0.2.0",
+  "description": "Bring-your-own-UI ingest: sign Patchback issue markers and file labeled GitHub issues from your own backend",
+  "keywords": [
+    "patchback",
+    "feedback",
+    "github-issues",
+    "hmac",
+    "ingest",
+    "trust-tier"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/omricohen/patchback/tree/main/packages/ingest#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/omricohen/patchback.git",
+    "directory": "packages/ingest"
+  },
+  "bugs": {
+    "url": "https://github.com/omricohen/patchback/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.typecheck.json"
+  },
+  "dependencies": {
+    "@patchback/types": "workspace:*"
+  }
+}

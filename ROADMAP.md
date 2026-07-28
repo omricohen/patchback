@@ -21,6 +21,10 @@ These were on the parking lot and are now in the product:
   checkout exists (`patchback dev` with `localRepoPath`, and the evals).
 - **GitHub Action mode** — signed-ingest + `patchback ci` + HMAC issue markers
   run the pipeline inside GitHub Actions with no long-running process.
+- **Bring-your-own-UI ingest** (`@patchback/ingest`) — an app that already has a
+  feedback UI and database signs the marker and files the labeled issue from its
+  own backend, with no Patchback service deployed at all
+  ([docs](docs/integrations/bring-your-own-ui.md)).
 - **Per-user token exchange** — public-facing apps mint short-lived,
   tier-ceilinged per-user tokens on their backend (`POST /tokens/exchange`)
   instead of shipping a raw key to the page.
@@ -54,7 +58,8 @@ overlap, no per-token revoke). A `keyId`/version field in the marker and token
 payloads — with the verifier accepting a small set of active keys — would enable
 overlapping rotation and, for tokens, a place to hang store-backed per-token
 revocation. Shared hook across both secrets; sketch in `.claude/OPEN_ISSUES.md`
-(2026-07-19 marker, 2026-07-20 token).
+(2026-07-19 marker, 2026-07-20 token). The bring-your-own-UI callback secret
+(`@patchback/ingest`) has the same shape and would ride the same fix.
 
 ## Multi-attempt repair
 

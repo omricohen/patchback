@@ -60,6 +60,7 @@
     "@fastify/cors": "^11.3.0",
     "@patchback/agent-core": "workspace:*",
     "@patchback/github": "workspace:*",
+    "@patchback/ingest": "workspace:*",
     "@patchback/triage": "workspace:*",
     "@patchback/types": "workspace:*",
     "bullmq": "^5.80.2",

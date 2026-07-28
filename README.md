@@ -33,7 +33,9 @@ pipeline. Both open PRs and never merge; pick by shape, not by feature.
 - **GitHub Action mode** — no long-running process. A thin signed **ingest**
   authenticates the submitter and files an HMAC-signed issue; a workflow on your
   repo runs `patchback ci`, verifies the marker, and drives the same pipeline
-  inside GitHub Actions. This is the team-shape production path.
+  inside GitHub Actions. This is the team-shape production path. If your app
+  already has its own feedback UI and database, its backend can **be** the
+  ingest via [`@patchback/ingest`](packages/ingest) — no service at all.
 
 The enhancements below — the outcome view, per-user tokens, and source
 provenance — apply to **both** modes.
@@ -237,6 +239,11 @@ steps for `ANTHROPIC_API_KEY` and `PATCHBACK_SIGNING_SECRET` (secrets are never
 written to a file). The `patchback` label is only a trigger filter — the signed
 marker is the sole authorization, so a mislabeled or forged issue neutral-exits
 with no agent run. See [`action/`](action) for details and the trust model.
+
+Already have your own feedback UI and database? Skip the ingest service: install
+[`@patchback/ingest`](packages/ingest) and file the signed issue straight from
+your backend — see
+[docs/integrations/bring-your-own-ui.md](docs/integrations/bring-your-own-ui.md).
 
 ## Example apps
 
